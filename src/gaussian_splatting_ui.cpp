@@ -6013,6 +6013,10 @@ void GaussianSplattingUI::guiDrawVrWindow()
   ImGui::Checkbox("Sort each eye", &prmVr.perEyeSort);
   if(ImGui::IsItemHovered())
     ImGui::SetTooltip("Off: one GPU radix sort from the midpoint (usual choice at 72-90 Hz).\nOn: a sort per eye. More correct at the edges, about twice the sort cost.");
+  ImGui::Checkbox("Reuse sort when still", &prmVr.reuseSort);
+  if(ImGui::IsItemHovered())
+    ImGui::SetTooltip("Keeps the last midpoint sort while the head moves less than about 5 mm and 0.35 degrees.\nThe cull frustum is widened so a small motion does not pop edge splats.");
+  ImGui::TextWrapped("Foveation: XR_FB_foveation is a Quest-native extension and is not available on PC OpenXR (Link, SteamVR, Virtual Desktop). Use resolution scale. Fragment shading rate is not wired; for this renderer the sort usually costs more than the fragment shader.");
   ImGui::SliderFloat("Move speed", &prmVr.moveSpeed, 0.05f, 20.0f, "%.2f m/s");
   ImGui::SliderFloat("Snap turn", &prmVr.snapTurnDegrees, 0.0f, 90.0f, "%.0f deg");
   ImGui::SliderFloat("Near", &prmVr.nearPlane, 0.01f, 1.0f, "%.3f");

@@ -704,6 +704,10 @@ protected:
   VkImageLayout   m_vrDepthLayout   = VK_IMAGE_LAYOUT_UNDEFINED;
   VkImageLayout   m_vrLdrLayout     = VK_IMAGE_LAYOUT_UNDEFINED;
   VkImageLayout   m_vrScratchLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  bool            m_vrHasSortPose   = false;
+  uint32_t        m_vrSortSplatCount = 0;
+  glm::vec3       m_vrSortPosition{0.0f};
+  glm::quat       m_vrSortOrientation{1.0f, 0.0f, 0.0f, 0.0f};
 #endif
 };
 

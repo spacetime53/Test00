@@ -348,6 +348,7 @@ void GaussianSplatting::applyVrCoercion(bool sessionRunning)
     m_requestUpdateShaders = true;
     m_vrCoercionApplied    = false;
     m_vrMirrorValid        = false;
+    m_vrHasSortPose        = false;
   }
   else if(sessionRunning)
   {
@@ -518,6 +519,9 @@ void GaussianSplatting::renderOpenXrFrame(VkCommandBuffer cmd)
 
   // One sort from the midpoint, into a frustum that covers both eyes.
   // The index buffer is then reused for both eye draws. Per-eye mode sorts again below.
+  // While the head is nearly still, the previous sort is kept so a 500k-1M splat
+  // radix sort is not paid on every 72-90 Hz frame. The widened cull (below) covers
+  // a few millimetres of motion; a real turn still sorts.
   bool waitForPriorReads = false;
   if(!prmVr.perEyeSort)
   {
@@ -532,8 +536,24 @@ void GaussianSplatting::renderOpenXrFrame(VkCommandBuffer cmd)
     const glm::mat4  view           = viewFor(midPosition, midOrientation);
     const glm::mat4  projection     = vrProjectionVulkan(std::atan(tanLeft), std::atan(tanRight), std::atan(tanUp), std::atan(tanDown),
                                                     nearFar.x, nearFar.y);
-    renderVrEye(cmd, view, projection, eyeInSplat(view), renderExtent, true, false, true, false, splatCount);
-    waitForPriorReads = true;
+
+    bool reuseSort = false;
+    if(prmVr.reuseSort && m_vrHasSortPose && m_vrSortSplatCount == splatCount)
+    {
+      const float moved = glm::length(midPosition - m_vrSortPosition);
+      const float qdot  = std::abs(glm::dot(midOrientation, m_vrSortOrientation));
+      const float angle = std::acos(std::clamp(qdot, 0.0f, 1.0f)) * 2.0f;
+      reuseSort         = moved < 0.005f && angle < glm::radians(0.35f);
+    }
+    if(!reuseSort)
+    {
+      renderVrEye(cmd, view, projection, eyeInSplat(view), renderExtent, true, false, true, false, splatCount);
+      m_vrHasSortPose      = true;
+      m_vrSortSplatCount   = splatCount;
+      m_vrSortPosition     = midPosition;
+      m_vrSortOrientation  = midOrientation;
+      waitForPriorReads    = true;
+    }
   }
 
   bool mirrored = false;

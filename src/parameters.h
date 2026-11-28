@@ -308,6 +308,9 @@ struct VrParameters
   glm::vec3 position          = {0.0f, 0.0f, 0.0f};
   float     resolutionScale   = 0.75f;
   bool      perEyeSort        = false;
+  // Skip the GPU radix sort when the midpoint eye has barely moved. The previous
+  // index buffer is reused. Off when perEyeSort is set.
+  bool      reuseSort         = true;
   float     moveSpeed         = 1.5f;
   float     snapTurnDegrees   = 45.0f;
   float     nearPlane         = 0.05f;

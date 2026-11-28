@@ -185,6 +185,8 @@ void registerCommandLineParameters(nvutils::ParameterRegistry* parameterRegistry
   parameterRegistry->add({"vrResolutionScale", "Fraction of the OpenXR recommended eye resolution to rasterize, then upscale."},
                          &prmVr.resolutionScale, 0.3f, 1.0f);
   parameterRegistry->add({"vrPerEyeSort", "1=GPU radix sort for each eye. 0=one sort from the eye midpoint (default)."}, &prmVr.perEyeSort);
+  parameterRegistry->add({"vrReuseSort", "1=reuse the last GPU sort while the head is nearly still (default). 0=sort every frame."},
+                         &prmVr.reuseSort);
   parameterRegistry->add({"vrMoveSpeed", "Thumbstick locomotion speed in meters per second."}, &prmVr.moveSpeed, 0.05f, 50.0f);
   parameterRegistry->add({"vrSnapTurn", "Right-stick snap turn step in degrees."}, &prmVr.snapTurnDegrees, 0.0f, 180.0f);
   parameterRegistry->add({"vrNear", "VR near plane in meters."}, &prmVr.nearPlane, 0.01f, 10.0f);

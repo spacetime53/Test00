@@ -1244,7 +1244,8 @@ void OpenXrSession::syncActionsAndLocomotion()
     return;
   right = glm::normalize(right);
 
-  const float     speed = prmVr.moveSpeed * (0.25f + 1.75f * trigger);
+  // The slider is the resting speed. A full right-trigger pull doubles it.
+  const float     speed = prmVr.moveSpeed * (1.0f + trigger);
   const glm::vec3 move  = (forward * stick.y + right * stick.x) * speed * dt;
   m_rig                 = glm::translate(glm::mat4(1.0f), move) * m_rig;
 }

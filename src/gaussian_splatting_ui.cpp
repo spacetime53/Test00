@@ -6023,8 +6023,8 @@ void GaussianSplattingUI::guiDrawVrWindow()
   ImGui::SliderFloat("Far", &prmVr.farPlane, 10.0f, 20000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
 
   ImGui::Separator();
-  ImGui::TextUnformatted("Left stick: move (head relative). Hold left grip and push the stick to change scale.");
-  ImGui::TextUnformatted("Right stick: snap turn. Right trigger: faster movement. A / select: reset rig.");
+  ImGui::TextUnformatted("Left stick: move with the head. Hold left grip and push the stick to change scale.");
+  ImGui::TextUnformatted("Right stick: snap turn around the head. Right trigger: up to 2x move speed. A or simple-controller select: reset the rig.");
   ImGui::End();
 
   if(openXr->sessionRunning())

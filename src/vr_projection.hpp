@@ -131,6 +131,15 @@ inline bool vrProjectionSelfTest(std::string* error)
   if(upClip.y / upClip.w >= 0.0f)
     return fail("camera +Y did not map to negative Vulkan NDC Y");
 
+  // Off-axis: a point on the left edge of an asymmetric frustum is NDC x = -1.
+  const float     leftAngle = -0.6f;
+  const float     rightAngle = 0.4f;
+  const glm::mat4 offAxis = vrProjectionVulkan(leftAngle, rightAngle, 0.5f, -0.4f, 0.1f, 50.0f);
+  const glm::vec4 leftEdge = offAxis * glm::vec4(std::tan(leftAngle), 0.0f, -1.0f, 1.0f);
+  const glm::vec4 rightEdge = offAxis * glm::vec4(std::tan(rightAngle), 0.0f, -1.0f, 1.0f);
+  if(std::abs(leftEdge.x / leftEdge.w + 1.0f) > 1.0e-3f || std::abs(rightEdge.x / rightEdge.w - 1.0f) > 1.0e-3f)
+    return fail("asymmetric OpenXR FOV did not map the side planes to NDC x = +/-1");
+
   const glm::quat identity(1.0f, 0.0f, 0.0f, 0.0f);
   const glm::mat4 view = vrViewFromPose(glm::vec3(0.0f, 1.0f, 2.0f), identity);
   const glm::vec4 atEye = view * glm::vec4(0.0f, 1.0f, 2.0f, 1.0f);

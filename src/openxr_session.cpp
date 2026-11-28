@@ -152,7 +152,9 @@ struct OpenXrSession::Impl
   PFN_xrBeginFrame                              beginFrame                              = nullptr;
   PFN_xrEndFrame                                endFrame                                = nullptr;
   PFN_xrLocateViews                             locateViews                             = nullptr;
+  PFN_xrEnumerateViewConfigurations             enumerateViewConfigurations             = nullptr;
   PFN_xrEnumerateViewConfigurationViews         enumerateViewConfigurationViews         = nullptr;
+  PFN_xrEnumerateEnvironmentBlendModes          enumerateEnvironmentBlendModes          = nullptr;
   PFN_xrEnumerateReferenceSpaces                enumerateReferenceSpaces                = nullptr;
   PFN_xrCreateReferenceSpace                    createReferenceSpace                    = nullptr;
   PFN_xrDestroySpace                            destroySpace                            = nullptr;
@@ -201,6 +203,8 @@ OpenXrSession::~OpenXrSession()
 
 void OpenXrSession::setStatus(const std::string& text)
 {
+  if(text == m_status)
+    return;
   m_status = text;
   LOGI("OpenXR: %s\n", m_status.c_str());
 }
@@ -326,7 +330,9 @@ bool OpenXrSession::loadDispatch()
       && d.load(d.requestExitSession, "xrRequestExitSession", instance) && d.load(d.waitFrame, "xrWaitFrame", instance)
       && d.load(d.beginFrame, "xrBeginFrame", instance) && d.load(d.endFrame, "xrEndFrame", instance)
       && d.load(d.locateViews, "xrLocateViews", instance)
+      && d.load(d.enumerateViewConfigurations, "xrEnumerateViewConfigurations", instance)
       && d.load(d.enumerateViewConfigurationViews, "xrEnumerateViewConfigurationViews", instance)
+      && d.load(d.enumerateEnvironmentBlendModes, "xrEnumerateEnvironmentBlendModes", instance)
       && d.load(d.enumerateReferenceSpaces, "xrEnumerateReferenceSpaces", instance)
       && d.load(d.createReferenceSpace, "xrCreateReferenceSpace", instance) && d.load(d.destroySpace, "xrDestroySpace", instance)
       && d.load(d.enumerateSwapchainFormats, "xrEnumerateSwapchainFormats", instance)
@@ -792,14 +798,62 @@ bool OpenXrSession::createSessionObjects()
   spaceInfo.referenceSpaceType                 = haveStage ? XR_REFERENCE_SPACE_TYPE_STAGE : XR_REFERENCE_SPACE_TYPE_LOCAL;
   spaceInfo.poseInReferenceSpace.orientation.w = 1.0f;
   XrSpace space                                = XR_NULL_HANDLE;
-  if(XR_FAILED(m_impl->createReferenceSpace(session, &spaceInfo, &space)))
+  XrResult spaceResult                         = m_impl->createReferenceSpace(session, &spaceInfo, &space);
+  // STAGE can be enumerated and still fail to create before the guardian is set.
+  // LOCAL is always appropriate for a seated PC VR session.
+  if(XR_FAILED(spaceResult) && spaceInfo.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE)
   {
-    setStatus("xrCreateReferenceSpace failed.");
+    LOGW("STAGE reference space was not created (%d). Using LOCAL.\n", static_cast<int>(spaceResult));
+    spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    spaceResult                  = m_impl->createReferenceSpace(session, &spaceInfo, &space);
+    haveStage                    = false;
+  }
+  if(XR_FAILED(spaceResult))
+  {
+    setStatus("xrCreateReferenceSpace failed (" + std::to_string(static_cast<int>(spaceResult)) + ").");
     destroySessionObjects();
     return false;
   }
   m_space = ptrToU64(space);
   LOGI("OpenXR reference space: %s\n", haveStage ? "STAGE" : "LOCAL");
+
+  uint32_t configCount = 0;
+  m_impl->enumerateViewConfigurations(u64ToPtr<XrInstance>(m_instance), m_systemId, 0, &configCount, nullptr);
+  std::vector<XrViewConfigurationType> configs(configCount);
+  bool                                 stereoSupported = false;
+  if(configCount > 0
+     && XR_SUCCEEDED(m_impl->enumerateViewConfigurations(u64ToPtr<XrInstance>(m_instance), m_systemId, configCount,
+                                                         &configCount, configs.data())))
+  {
+    stereoSupported = std::find(configs.begin(), configs.end(), XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) != configs.end();
+  }
+  if(!stereoSupported)
+  {
+    setStatus("The runtime has no XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO configuration.");
+    destroySessionObjects();
+    return false;
+  }
+
+  uint32_t blendCount = 0;
+  m_impl->enumerateEnvironmentBlendModes(u64ToPtr<XrInstance>(m_instance), m_systemId, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+                                         0, &blendCount, nullptr);
+  std::vector<XrEnvironmentBlendMode> blendModes(blendCount);
+  if(blendCount == 0
+     || XR_FAILED(m_impl->enumerateEnvironmentBlendModes(u64ToPtr<XrInstance>(m_instance), m_systemId,
+                                                         XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, blendCount, &blendCount,
+                                                         blendModes.data())))
+  {
+    setStatus("xrEnumerateEnvironmentBlendModes failed.");
+    destroySessionObjects();
+    return false;
+  }
+  m_blendMode = static_cast<int64_t>(blendModes[0]);
+  for(XrEnvironmentBlendMode mode : blendModes)
+  {
+    if(mode == XR_ENVIRONMENT_BLEND_MODE_OPAQUE)
+      m_blendMode = static_cast<int64_t>(mode);
+  }
+  LOGI("OpenXR environment blend mode %lld\n", static_cast<long long>(m_blendMode));
 
   uint32_t viewCount = 0;
   m_impl->enumerateViewConfigurationViews(u64ToPtr<XrInstance>(m_instance), m_systemId, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
@@ -1362,7 +1416,7 @@ void OpenXrSession::endFrame()
 
   XrFrameEndInfo endInfo{XR_TYPE_FRAME_END_INFO};
   endInfo.displayTime          = m_predictedDisplayTime;
-  endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+  endInfo.environmentBlendMode = static_cast<XrEnvironmentBlendMode>(m_blendMode);
   if(m_presented && m_shouldRenderEyes)
   {
     endInfo.layerCount = 1;

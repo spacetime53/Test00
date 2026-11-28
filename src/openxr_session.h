@@ -208,7 +208,8 @@ private:
   uint32_t         m_queueFamily      = 0;
   uint32_t         m_queueIndex       = 0;
 
-  int m_sessionState = 0;
+  int     m_sessionState = 0;
+  int64_t m_blendMode    = 1;  // XR_ENVIRONMENT_BLEND_MODE_OPAQUE, replaced if the runtime lacks it
 
   std::vector<std::string> m_instanceExtensionStorage;
   std::vector<std::string> m_deviceExtensionStorage;

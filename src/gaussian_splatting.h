@@ -15,6 +15,8 @@
  *
  * SPDX-FileCopyrightText: Copyright (c) 2023-2026, NVIDIA CORPORATION.
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for OpenXR PC VR support.
  */
 
 #ifndef _GAUSSIAN_SPLATTING_H_
@@ -106,6 +108,10 @@
 
 #include <nvshaders_host/tonemapper.hpp>
 
+#if defined(VKGS_WITH_OPENXR)
+#include "openxr_session.h"
+#endif
+
 namespace vk_gaussian_splatting {
 
 struct BufferDumpInfo
@@ -127,6 +133,13 @@ public:
   // Camera manipulator
   // public so that it can be accessed by main
   std::shared_ptr<nvutils::CameraManipulator> cameraManip{};
+
+#if defined(VKGS_WITH_OPENXR)
+  // Opt-in OpenXR session. Owned by main(); null when --vr was not requested.
+  void            setOpenXrSession(OpenXrSession* session) { m_openXr = session; }
+  OpenXrSession*  openXrSession() const { return m_openXr; }
+  // Modified for OpenXR PC VR support.
+#endif
 
 protected:
   GaussianSplatting(nvutils::ProfilerManager* profilerManager, nvutils::ParameterRegistry* parameterRegistry);
@@ -635,6 +648,62 @@ protected:
 #if defined(USE_DLSS)
   // Helper to map visualization mode to DLSS buffer
   shaderio::DlssImages getDlssBufferForVisuMode(int visualizeMode) const;
+#endif
+
+#if defined(VKGS_WITH_OPENXR)
+ protected:
+  // Per-eye override consumed by updateAndUploadFrameInfoUBO. Desktop leaves it inactive.
+  struct EyeViewOverride
+  {
+    bool      active               = false;
+    bool      waitForPriorUboReads = false;
+    float     frustumDilation      = -1.0f;
+    glm::mat4 view{1.0f};
+    glm::mat4 projection{1.0f};
+    glm::vec3 eye{0.0f};
+    glm::vec2 viewport{1.0f, 1.0f};
+    glm::vec2 nearFar{0.05f, 1000.0f};
+  };
+
+  void applyVrCoercion(bool sessionRunning);
+  void renderOpenXrFrame(VkCommandBuffer cmd);
+  void destroyVrTargets();
+  void ensureVrTargets(const VkExtent2D& size);
+  void renderVrEye(VkCommandBuffer cmd,
+                   const glm::mat4& view,
+                   const glm::mat4& projection,
+                   const glm::vec3& eyeInSplat,
+                   const VkExtent2D& renderSize,
+                   bool sortThisEye,
+                   bool drawThisEye,
+                   bool widenCulling,
+                   bool waitForPriorUboReads,
+                   uint32_t splatCount);
+  void copyVrImageToSwapchain(VkCommandBuffer cmd, VkImage source, VkExtent2D sourceExtent, VkImage destination, VkExtent2D destinationExtent);
+  void transitionColor(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to);
+
+  OpenXrSession* m_openXr = nullptr;
+  EyeViewOverride m_eyeOverride{};
+  bool            m_vrMirrorValid      = false;
+  bool            m_vrCoercionApplied  = false;
+  bool            m_vrVsyncDisabled    = false;
+  uint32_t        m_vrSavedPipeline    = 0;
+  int32_t         m_vrSavedSorting     = 0;
+  int32_t         m_vrSavedLighting    = 0;
+  int             m_vrSavedVisualize   = 0;
+  int             m_vrSavedDof         = 0;
+  bool            m_vrSavedShadow      = false;
+  bool            m_vrSavedDlss        = false;
+  nvvk::Image     m_vrColor{};
+  nvvk::Image     m_vrDepth{};
+  nvvk::Image     m_vrLdr{};
+  nvvk::Image     m_vrScaleScratch{};
+  VkExtent2D      m_vrTargetExtent{};
+  VkFormat        m_vrTargetFormat = VK_FORMAT_UNDEFINED;
+  VkImageLayout   m_vrColorLayout   = VK_IMAGE_LAYOUT_UNDEFINED;
+  VkImageLayout   m_vrDepthLayout   = VK_IMAGE_LAYOUT_UNDEFINED;
+  VkImageLayout   m_vrLdrLayout     = VK_IMAGE_LAYOUT_UNDEFINED;
+  VkImageLayout   m_vrScratchLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 #endif
 };
 

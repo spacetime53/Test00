@@ -15,6 +15,8 @@
  *
  * SPDX-FileCopyrightText: Copyright (c) 2023-2026, NVIDIA CORPORATION.
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for OpenXR PC VR support.
  */
 
 #ifndef _GAUSSIAN_SPLATTING_UI_H_
@@ -130,6 +132,8 @@ public:  // Methods specializing IAppElement
 
   void onRender(VkCommandBuffer cmd) override;
 
+  void onPostRender() override;
+
   void onUIRender() override;
 
   void onUIMenu() override;
@@ -170,6 +174,7 @@ private:
   void guiDrawDenoisingTree();
   void guiDrawTonemappingTree();
   void guiDrawCameraTree();
+  void guiDrawVrWindow();
   void guiDrawLightTree();
   void guiDrawRadianceFieldsTree();
   void guiDrawObjectTree();

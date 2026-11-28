@@ -21,6 +21,12 @@ option(DISABLE_DEFAULT_SCENE "If set to true the default scene is not downloaded
 # DLSS Ray Reconstruction support
 option(USE_DLSS "Use DLSS-RR for denoising" ON)
 
+# Modified for OpenXR PC VR support.
+# PC VR via the Khronos OpenXR loader (Apache-2.0). Headers come from the
+# OpenXR-SDK. The loader DLL/so is loaded at runtime so a missing runtime
+# does not prevent the desktop viewer from starting.
+option(VKGS_WITH_OPENXR "Build OpenXR PC VR support" ON)
+
 # Download the default scene
 if (NOT DISABLE_DEFAULT_SCENE)
   add_definitions(-DWITH_DEFAULT_SCENE_FEATURE)
@@ -73,6 +79,29 @@ set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT $
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE IMGUI_DEFINE_MATH_OPERATORS )
 target_compile_definitions(${PROJECT_NAME} PRIVATE VKGS_VERSION="${VKGS_VERSION}")
+
+if(VKGS_WITH_OPENXR)
+  include(FetchContent)
+  FetchContent_Declare(
+    OpenXRSDK
+    GIT_REPOSITORY https://github.com/KhronosGroup/OpenXR-SDK.git
+    GIT_TAG release-1.1.53
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_GetProperties(OpenXRSDK)
+  if(NOT openxrsdk_POPULATED)
+    # Headers only. The loader is loaded with LoadLibrary/dlopen.
+    FetchContent_Populate(OpenXRSDK)
+  endif()
+  target_include_directories(${PROJECT_NAME} PRIVATE ${openxrsdk_SOURCE_DIR}/include)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE VKGS_WITH_OPENXR=1 XR_USE_GRAPHICS_API_VULKAN=1)
+  if(WIN32)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE XR_USE_PLATFORM_WIN32=1)
+  else()
+    target_link_libraries(${PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS})
+  endif()
+  message(STATUS "OpenXR PC VR enabled, headers from ${openxrsdk_SOURCE_DIR}")
+endif()
 
 #####################################################################################
 # common source code needed for this sample

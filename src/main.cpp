@@ -15,11 +15,19 @@
  *
  * SPDX-FileCopyrightText: Copyright (c) 2023-2026, NVIDIA CORPORATION.
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for OpenXR PC VR support.
  */
 
 #include <gaussian_splatting_ui.h>
 #include "elem_camera_custom.hpp"
 #include "hardware_support.h"
+
+#if defined(VKGS_WITH_OPENXR)
+#include "openxr_session.h"
+#include <nvvk/debug_util.hpp>
+#include <cstring>
+#endif
 
 #if USE_DLSS
 #include "dlss_wrapper.hpp"
@@ -205,11 +213,90 @@ int main(int argc, char** argv)
   // pipeline modules), vertex attribute divisor and smooth line rasterization are used as core 1.4
   // features.
   vkSetup.apiVersion = VK_API_VERSION_1_4;
+
+#if defined(VKGS_WITH_OPENXR)
+  // The session object outlives the device: shutdownSession() runs from onDetach
+  // while the device still exists, shutdownInstance() runs after vkContext.deinit().
+  OpenXrSession openXr;
+  const bool    wantVr = prmVr.requested && !appInfo.headless;
+  if(prmVr.requested && appInfo.headless)
+    LOGW("--vr is ignored in headless mode.\n");
+  if(wantVr)
+  {
+    openXr.startup();
+    gaussianSplatting->setOpenXrSession(&openXr);
+  }
+
+  bool vulkanOk = false;
+  if(wantVr && openXr.readyForVulkan())
+  {
+    nvvk::ContextInitInfo xrSetup = vkSetup;
+    openXr.appendInstanceExtensions(xrSetup.instanceExtensions);
+    vkContext.contextInfo = xrSetup;
+    if(openXr.beginVulkanInterception() && vkContext.createInstance() == VK_SUCCESS)
+    {
+      openXr.reinstallDeviceInterception();
+      int32_t gpuIndex = vkContext.contextInfo.forceGPU;
+      openXr.chooseRuntimeDevice(vkContext.getInstance(), gpuIndex);
+      vkContext.contextInfo.forceGPU = gpuIndex;
+      if(openXr.runtimeAcceptedVulkan())
+      {
+        std::vector<const char*> deviceExtensions;
+        openXr.appendDeviceExtensions(deviceExtensions);
+        for(const char* name : deviceExtensions)
+        {
+          bool already = false;
+          for(const nvvk::ExtensionInfo& existing : vkContext.contextInfo.deviceExtensions)
+          {
+            if(existing.extensionName && std::strcmp(existing.extensionName, name) == 0)
+              already = true;
+          }
+          if(!already)
+            vkContext.contextInfo.deviceExtensions.push_back({.extensionName = name, .required = true});
+        }
+      }
+      if(vkContext.selectPhysicalDevice() == VK_SUCCESS && vkContext.createDevice() == VK_SUCCESS)
+      {
+        openXr.endVulkanInterception();
+        nvvk::DebugUtil::getInstance().init(vkContext.getDevice());
+        const nvvk::QueueInfo& queue = vkContext.getQueueInfo(0);
+        openXr.onVulkanReady(vkContext.getInstance(), vkContext.getPhysicalDevice(), vkContext.getDevice(), queue.familyIndex,
+                             queue.queueIndex);
+        vulkanOk = true;
+      }
+      else
+      {
+        LOGE("OpenXR Vulkan device creation failed (%s). Retrying as a desktop viewer.\n", openXr.status().c_str());
+        openXr.endVulkanInterception();
+        vkContext.deinit();
+      }
+    }
+    else
+    {
+      LOGE("OpenXR Vulkan instance creation failed (%s). Retrying as a desktop viewer.\n", openXr.status().c_str());
+      openXr.endVulkanInterception();
+      vkContext.deinit();
+    }
+  }
+  if(!vulkanOk)
+  {
+    if(wantVr)
+      LOGW("VR is off. The desktop viewer is starting with a normal Vulkan device.\n");
+    vulkanOk = vkContext.init(vkSetup) == VK_SUCCESS;
+  }
+  if(!vulkanOk)
+  {
+    LOGE("Error in Vulkan context creation (Vulkan 1.4 is required).\n");
+    openXr.shutdownInstance();
+    return 1;
+  }
+#else
   if(vkContext.init(vkSetup) != VK_SUCCESS)
   {
     LOGE("Error in Vulkan context creation (Vulkan 1.4 is required).\n");
     return 1;
   }
+#endif
 
   // Populate the global hardware capability registry from the freshly created
   // context. After this point, code can branch on isSupported.* (see
@@ -244,6 +331,7 @@ int main(int argc, char** argv)
     ImGui::DockBuilderDockWindow("Profiler", profilerID);
     ImGuiID renderingID = ImGui::DockBuilderSplitNode(profilerID, ImGuiDir_Down, 0.65F, nullptr, &profilerID);
     ImGui::DockBuilderDockWindow("Rendering Statistics", renderingID);
+    ImGui::DockBuilderDockWindow("VR", renderingID);
     ImGui::DockBuilderDockWindow("Shader Feedback", renderingID);
     ImGuiID memoryID = ImGui::DockBuilderSplitNode(renderingID, ImGuiDir_Down, 0.30F, nullptr, &renderingID);
     ImGui::DockBuilderDockWindow("Memory Statistics", memoryID);
@@ -286,6 +374,10 @@ int main(int argc, char** argv)
   // Cleanup
   application.deinit();
   vkContext.deinit();
+#if defined(VKGS_WITH_OPENXR)
+  // The OpenXR instance is destroyed after the Vulkan device. See XR_KHR_vulkan_enable2.
+  openXr.shutdownInstance();
+#endif
 
   return 0;
 }

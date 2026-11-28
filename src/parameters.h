@@ -15,6 +15,8 @@
  *
  * SPDX-FileCopyrightText: Copyright (c) 2023-2026, NVIDIA CORPORATION.
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for OpenXR PC VR support.
  */
 
 #pragma once
@@ -294,6 +296,28 @@ extern RtxParameters prmRtx;
 using ComparisonParameters = ImageCompare::Parameters;
 
 extern ComparisonParameters prmComparison;
+
+// OpenXR PC VR. Ignored unless the viewer is launched with --vr.
+// flipMode: 0 = none, 1 = 180 degrees about X (Y-down PLY to Y-up), 2 = 180 degrees about Z.
+struct VrParameters
+{
+  bool      requested         = false;
+  float     scale             = 1.0f;
+  float     yawDegrees        = 0.0f;
+  int32_t   flipMode          = 0;
+  glm::vec3 position          = {0.0f, 0.0f, 0.0f};
+  float     resolutionScale   = 0.75f;
+  bool      perEyeSort        = false;
+  // Skip the GPU radix sort when the midpoint eye has barely moved. The previous
+  // index buffer is reused. Off when perEyeSort is set.
+  bool      reuseSort         = true;
+  float     moveSpeed         = 1.5f;
+  float     snapTurnDegrees   = 45.0f;
+  float     nearPlane         = 0.05f;
+  float     farPlane          = 10000.0f;
+};
+
+extern VrParameters prmVr;
 
 // Invoked by main() to save defaults after command line options are applied at startup
 void storeDefaultParameters();

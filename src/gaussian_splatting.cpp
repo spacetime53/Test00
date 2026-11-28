@@ -15,6 +15,8 @@
  *
  * SPDX-FileCopyrightText: Copyright (c) 2023-2026, NVIDIA CORPORATION.
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for OpenXR PC VR support.
  */
 
 // Vulkan Memory Allocator
@@ -245,6 +247,12 @@ void GaussianSplatting::onDetach()
   m_isShuttingDown = true;
 
   vkDeviceWaitIdle(m_device);
+
+#if defined(VKGS_WITH_OPENXR)
+  destroyVrTargets();
+  if(m_openXr)
+    m_openXr->shutdownSession();
+#endif
 
   // stops the threads
   m_plyLoader.shutdown();
@@ -1664,30 +1672,74 @@ void GaussianSplatting::updateAndUploadFrameInfoUBO(VkCommandBuffer cmd, const u
 
   auto timerSection = m_profilerGpuTimer.cmdFrameSection(cmd, "UBO update");
 
+#if defined(VKGS_WITH_OPENXR)
+  // A second eye (or the eye draw after a center-eye sort) reads this UBO in the
+  // same command buffer. Wait for those reads before vkCmdUpdateBuffer replaces it.
+  if(m_eyeOverride.active && m_eyeOverride.waitForPriorUboReads)
+  {
+    VkMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    barrier.srcStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+                           | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT
+                           | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+    barrier.dstStageMask  = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.memoryBarrierCount = 1;
+    dep.pMemoryBarriers    = &barrier;
+    vkCmdPipelineBarrier2(cmd, &dep);
+  }
+#endif
+
   Camera camera = m_assets.cameras.getCamera();
 
-  // CameraManipulator is double precision; narrow to our single-precision members.
-  glm::dvec3 eyeD, centerD, upD;
-  cameraManip->getLookat(eyeD, centerD, upD);
-  m_eye    = glm::vec3(eyeD);
-  m_center = glm::vec3(centerD);
-  m_up     = glm::vec3(upD);
+#if defined(VKGS_WITH_OPENXR)
+  if(m_eyeOverride.active)
+  {
+    m_eye    = m_eyeOverride.eye;
+    m_center = m_eyeOverride.eye;
+    m_up     = glm::vec3(0.0f, 1.0f, 0.0f);
+    prmFrame.splatCount       = splatCount;
+    prmFrame.cameraPosition   = m_eye;
+    prmFrame.viewMatrix       = m_eyeOverride.view;
+    prmFrame.viewInverse      = glm::inverse(prmFrame.viewMatrix);
+    prmFrame.fovRad           = cameraManip->getRadFov();
+    prmFrame.nearFar          = m_eyeOverride.nearFar;
+    prmFrame.projectionMatrix = m_eyeOverride.projection;
+  }
+  else
+#endif
+  {
+    // CameraManipulator is double precision; narrow to our single-precision members.
+    glm::dvec3 eyeD, centerD, upD;
+    cameraManip->getLookat(eyeD, centerD, upD);
+    m_eye    = glm::vec3(eyeD);
+    m_center = glm::vec3(centerD);
+    m_up     = glm::vec3(upD);
 
-  // Update frame parameters uniform buffer
-  // some attributes of prmFrame were directly set by the user interface
-  prmFrame.splatCount = splatCount;
+    // Update frame parameters uniform buffer
+    // some attributes of prmFrame were directly set by the user interface
+    prmFrame.splatCount = splatCount;
 
-  prmFrame.cameraPosition = m_eye;
-  prmFrame.viewMatrix     = cameraManip->getViewMatrix();
-  prmFrame.viewInverse    = glm::inverse(prmFrame.viewMatrix);
+    prmFrame.cameraPosition = m_eye;
+    prmFrame.viewMatrix     = cameraManip->getViewMatrix();
+    prmFrame.viewInverse    = glm::inverse(prmFrame.viewMatrix);
 
-  prmFrame.fovRad  = cameraManip->getRadFov();
-  prmFrame.nearFar = cameraManip->getClipPlanes();
-  // Projection matrix only viable in pinhole mode,
-  // but is used as a fallback for 3DGS when Fisheye is on
-  // projectionMatrix stays unjittered (used by raygen, motion vectors, etc.)
-  prmFrame.projectionMatrix = cameraManip->getPerspectiveMatrix();
+    prmFrame.fovRad  = cameraManip->getRadFov();
+    prmFrame.nearFar = cameraManip->getClipPlanes();
+    // Projection matrix only viable in pinhole mode,
+    // but is used as a fallback for 3DGS when Fisheye is on
+    // projectionMatrix stays unjittered (used by raygen, motion vectors, etc.)
+    prmFrame.projectionMatrix = cameraManip->getPerspectiveMatrix();
+  }
 
+#if defined(VKGS_WITH_OPENXR)
+  if(m_eyeOverride.active)
+  {
+    prmFrame.projectionMatrixJittered = prmFrame.projectionMatrix;
+  }
+  else
+#endif
 #if defined(USE_DLSS)
   // Create jittered projection matrix for rasterization when DLSS is enabled
   // projectionMatrix remains unjittered for raygen and motion vector calculation
@@ -1724,15 +1776,22 @@ void GaussianSplatting::updateAndUploadFrameInfoUBO(VkCommandBuffer cmd, const u
 
   // Use DLSS render size for viewport when DLSS is enabled (for both raster and ray tracing)
   glm::vec2 renderSize = glm::vec2(m_viewSize.x, m_viewSize.y);
-#if defined(USE_DLSS)
-  if(m_dlss.isEnabled() && isDlssSupportedPipeline())
-  {
-    VkExtent2D dlssSize = m_dlss.getRenderSize();
-    renderSize          = glm::vec2(dlssSize.width, dlssSize.height);
-    // DLSS minimum radiance threshold
-    prmFrame.dlssMinRadianceThreshold = prmRtx.dlssMinRadianceThreshold;
-  }
+#if defined(VKGS_WITH_OPENXR)
+  if(m_eyeOverride.active)
+    renderSize = m_eyeOverride.viewport;
+  else
 #endif
+  {
+#if defined(USE_DLSS)
+    if(m_dlss.isEnabled() && isDlssSupportedPipeline())
+    {
+      VkExtent2D dlssSize = m_dlss.getRenderSize();
+      renderSize          = glm::vec2(dlssSize.width, dlssSize.height);
+      // DLSS minimum radiance threshold
+      prmFrame.dlssMinRadianceThreshold = prmRtx.dlssMinRadianceThreshold;
+    }
+#endif
+  }
   prmFrame.viewport               = renderSize * devicePixelRatio;
   prmFrame.basisViewport          = glm::vec2(1.0f / renderSize.x, 1.0f / renderSize.y);
   prmFrame.inverseFocalAdjustment = 1.0f / focalAdjustment;
@@ -1797,6 +1856,15 @@ void GaussianSplatting::updateAndUploadFrameInfoUBO(VkCommandBuffer cmd, const u
   prmFrame.skyParams.yIsUp = 0;
   std::swap(prmFrame.skyParams.sunDirection.y, prmFrame.skyParams.sunDirection.z);
 
+#if defined(VKGS_WITH_OPENXR)
+  if(m_eyeOverride.active)
+  {
+    const float focalLengthX = prmFrame.projectionMatrix[0][0] * 0.5f * renderSize.x;
+    const float focalLengthY = prmFrame.projectionMatrix[1][1] * 0.5f * renderSize.y;
+    prmFrame.focal           = glm::vec2(focalLengthX, focalLengthY);
+  }
+  else
+#endif
   if(camera.model == CAMERA_FISHEYE && prmSelectedPipeline != PIPELINE_VERT && prmSelectedPipeline != PIPELINE_MESH
      && prmSelectedPipeline != PIPELINE_HYBRID)
   {
@@ -1841,8 +1909,16 @@ void GaussianSplatting::updateAndUploadFrameInfoUBO(VkCommandBuffer cmd, const u
   prmFrame.prevViewProjMatrix      = prevViewProj;
   prevViewProj                     = currentViewProj;  // Store for next frame
 
+#if defined(VKGS_WITH_OPENXR)
+  const float savedFrustumDilation = prmFrame.frustumDilation;
+  if(m_eyeOverride.active && m_eyeOverride.frustumDilation >= 0.0f)
+    prmFrame.frustumDilation = m_eyeOverride.frustumDilation;
+#endif
   // the buffer is small so we use vkCmdUpdateBuffer for the transfer
   vkCmdUpdateBuffer(cmd, m_frameInfoBuffer.buffer, 0, sizeof(shaderio::FrameInfo), &prmFrame);
+#if defined(VKGS_WITH_OPENXR)
+  prmFrame.frustumDilation = savedFrustumDilation;
+#endif
 
   // sync with end of copy to device
   VkMemoryBarrier barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -4049,6 +4125,11 @@ void GaussianSplatting::postProcess(VkCommandBuffer cmd)
 
 VkDescriptorSet GaussianSplatting::getPresentationImageDescriptorSet(void)
 {
+#if defined(VKGS_WITH_OPENXR)
+  // Mirror the headset's left eye into the desktop viewport while a VR frame was presented.
+  if(m_vrMirrorValid)
+    return m_gBuffers.getDescriptorSet(COLOR_LDR);
+#endif
   // Default: use output buffer (helper color if helpers rendered, else COLOR_MAIN)
   VkDescriptorSet displayDescriptor = getOutputDescriptorSet();
 

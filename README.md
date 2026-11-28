@@ -26,6 +26,10 @@ Requirements: NVIDIA GPU or Full Vulkan 1.4 enabled GPU, 64-bit Windows or Linux
     * drag and drop the file flowers_1.ply into the app viewport
 3. Happy splatting!
 
+## PC VR (OpenXR)
+
+This fork can also render a PLY in stereo on a Quest 3 through Quest Link, Virtual Desktop, or SteamVR. It is off unless you pass `--vr`, and the desktop viewer is unchanged when that flag is absent or no runtime is installed. Build steps, runtime selection, and the untested-on-headset list are in [VR_README.md](VR_README.md).
+
 ## Documentation
 
 Please consult the [documentation](https://nvpro-samples.github.io/vk_gaussian_splatting/) to browse:

@@ -15,6 +15,8 @@
  *
  * SPDX-FileCopyrightText: Copyright (c) 2023-2026, NVIDIA CORPORATION.
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for OpenXR PC VR support.
  */
 
 #include "parameters.h"
@@ -34,6 +36,7 @@ RenderParameters     prmRender{};
 RasterParameters     prmRaster{};
 RtxParameters        prmRtx{};
 ComparisonParameters prmComparison{};
+VrParameters         prmVr{};
 
 // Storage for respective default values
 
@@ -170,6 +173,24 @@ void registerCommandLineParameters(nvutils::ParameterRegistry* parameterRegistry
                          &prmRtx.shortenRay);
   parameterRegistry->add({"rtxBillboardBounding", "billboard bounding mode 0=fitted 1=uniform 2=uniform3/4 3=uniform2/3 4=uniform1/2 5=uniform1/3 6=uniform1/4 7=optimal"},
                          (int32_t*)&prmRtxData.billboardBoundingMode, int32_t(0), int32_t(7));
+
+  // OpenXR PC VR. --vr is a flag (no value). The other settings also appear in the VR panel.
+  parameterRegistry->add({"vr", "Enable OpenXR PC VR (Quest Link, SteamVR, or Virtual Desktop must already be the active runtime)."},
+                         &prmVr.requested, true);
+  parameterRegistry->add({"vrScale", "Uniform scene scale applied while VR is running."}, &prmVr.scale, 0.001f, 1000.0f);
+  parameterRegistry->add({"vrYaw", "Scene yaw in degrees, applied after vrFlip."}, &prmVr.yawDegrees, -360.0f, 360.0f);
+  parameterRegistry->add({"vrFlip", "0=none, 1=rotate 180 deg about X (Y-down PLY to Y-up), 2=rotate 180 deg about Z."},
+                         &prmVr.flipMode, int32_t(0), int32_t(2));
+  parameterRegistry->addVector({"vrPosition", "Scene translation in meters, x y z, applied while VR is running."}, &prmVr.position);
+  parameterRegistry->add({"vrResolutionScale", "Fraction of the OpenXR recommended eye resolution to rasterize, then upscale."},
+                         &prmVr.resolutionScale, 0.3f, 1.0f);
+  parameterRegistry->add({"vrPerEyeSort", "1=GPU radix sort for each eye. 0=one sort from the eye midpoint (default)."}, &prmVr.perEyeSort);
+  parameterRegistry->add({"vrReuseSort", "1=reuse the last GPU sort while the head is nearly still (default). 0=sort every frame."},
+                         &prmVr.reuseSort);
+  parameterRegistry->add({"vrMoveSpeed", "Thumbstick locomotion speed in meters per second."}, &prmVr.moveSpeed, 0.05f, 50.0f);
+  parameterRegistry->add({"vrSnapTurn", "Right-stick snap turn step in degrees."}, &prmVr.snapTurnDegrees, 0.0f, 180.0f);
+  parameterRegistry->add({"vrNear", "VR near plane in meters."}, &prmVr.nearPlane, 0.01f, 10.0f);
+  parameterRegistry->add({"vrFar", "VR far plane in meters. This renderer uses Vulkan [0,1] Z, not reversed-Z."}, &prmVr.farPlane, 1.0f, 100000.0f);
 }
 
 }  // namespace vk_gaussian_splatting

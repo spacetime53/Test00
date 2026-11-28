@@ -15,6 +15,8 @@
  *
  * SPDX-FileCopyrightText: Copyright (c) 2023-2026, NVIDIA CORPORATION.
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for OpenXR PC VR support.
  */
 
 #include "nvutils/file_operations.hpp"
@@ -437,7 +439,25 @@ void GaussianSplattingUI::onResize(VkCommandBuffer cmd, const VkExtent2D& size)
 
 void GaussianSplattingUI::onPreRender()
 {
+#if defined(VKGS_WITH_OPENXR)
+  if(OpenXrSession* openXr = openXrSession())
+  {
+    openXr->pollEvents();
+    applyVrCoercion(openXr->sessionRunning());
+    if(openXr->sessionRunning() && !m_vrVsyncDisabled)
+    {
+      // xrWaitFrame paces the loop. A desktop vsync wait on top of that misses the headset frame.
+      m_app->setVsync(false);
+      m_app->setRenderWhileMinimized(true);
+      m_vrVsyncDisabled = true;
+    }
+  }
+#endif
   GaussianSplatting::onPreRender();
+#if defined(VKGS_WITH_OPENXR)
+  if(OpenXrSession* openXr = openXrSession())
+    openXr->beginFrame();
+#endif
 }
 
 void GaussianSplattingUI::onRender(VkCommandBuffer cmd)
@@ -450,7 +470,25 @@ void GaussianSplattingUI::onRender(VkCommandBuffer cmd)
     m_showLightProxies = false;
   }
 
+#if defined(VKGS_WITH_OPENXR)
+  if(OpenXrSession* openXr = openXrSession())
+  {
+    if(openXr->shouldRenderEyes())
+    {
+      renderOpenXrFrame(cmd);
+      return;
+    }
+  }
+#endif
   GaussianSplatting::onRender(cmd);
+}
+
+void GaussianSplattingUI::onPostRender()
+{
+#if defined(VKGS_WITH_OPENXR)
+  if(OpenXrSession* openXr = openXrSession())
+    openXr->endFrame();
+#endif
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -1643,6 +1681,10 @@ void GaussianSplattingUI::onUIRender()
   vk_gaussian_splatting::guiDrawMemoryStatisticsWindow(&m_showMemoryStatistics);
 
   guiDrawShaderFeedbackWindow();
+
+#if defined(VKGS_WITH_OPENXR)
+  guiDrawVrWindow();
+#endif
 
   if(m_showFooterBar)
     guiDrawFooterBar();
@@ -5908,5 +5950,97 @@ static VkResult saveRawImageToFile(VkDevice                     device,
   vkUnmapMemory(device, dstImageMemory);
   return VK_SUCCESS;
 }
+
+#if defined(VKGS_WITH_OPENXR)
+void GaussianSplattingUI::guiDrawVrWindow()
+{
+  if(!ImGui::Begin("VR"))
+  {
+    ImGui::End();
+    return;
+  }
+
+  OpenXrSession* openXr = openXrSession();
+  if(openXr == nullptr)
+  {
+    ImGui::TextUnformatted("Launch with --vr to connect an OpenXR runtime.");
+    ImGui::TextWrapped("Quest Link, Virtual Desktop (VDXR), or SteamVR must be the active OpenXR runtime before the process starts. The Vulkan device is created through that runtime.");
+    ImGui::End();
+    return;
+  }
+
+  ImGui::TextWrapped("%s", openXr->status().c_str());
+  if(!openXr->runtimeName().empty())
+    ImGui::Text("Runtime: %s", openXr->runtimeName().c_str());
+  if(!openXr->systemName().empty())
+    ImGui::Text("System: %s", openXr->systemName().c_str());
+
+  const uint32_t splats = m_assets.splatSets.getTotalGlobalSplatCount();
+  ImGui::Text("CPU after wait: %.2f ms", openXr->cpuFrameMs());
+  ImGui::Text("Display period: %.2f ms", openXr->displayPeriodMs());
+  ImGui::Text("Splats: %u", splats);
+  if(openXr->lastSwapExtent().width > 0)
+  {
+    ImGui::Text("Swapchain %u x %u  render %u x %u", openXr->lastSwapExtent().width, openXr->lastSwapExtent().height,
+                openXr->lastRenderExtent().width, openXr->lastRenderExtent().height);
+  }
+  if(openXr->swapchainIsSrgb())
+    ImGui::TextUnformatted("Swapchain is sRGB. Resolution scale copies bits after an UNORM upscale.");
+
+  if(openXr->sessionRunning())
+  {
+    if(ImGui::Button("Stop VR"))
+      openXr->requestStop();
+  }
+  else if(openXr->canStart())
+  {
+    if(ImGui::Button("Start VR"))
+      openXr->requestStart();
+  }
+  ImGui::SameLine();
+  if(ImGui::Button("Reset rig"))
+    openXr->resetRig();
+
+  ImGui::Separator();
+  ImGui::TextUnformatted("Scene (applied to both eyes and the mirror)");
+  ImGui::SliderFloat("Scale", &prmVr.scale, 0.001f, 100.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
+  ImGui::SliderFloat("Yaw", &prmVr.yawDegrees, -180.0f, 180.0f, "%.1f deg");
+  int flip = prmVr.flipMode;
+  if(ImGui::Combo("Flip", &flip, "None\0Rotate 180 X (Y-down to Y-up)\0Rotate 180 Z\0"))
+    prmVr.flipMode = flip;
+  ImGui::DragFloat3("Position", &prmVr.position.x, 0.01f);
+  ImGui::SliderFloat("Resolution scale", &prmVr.resolutionScale, 0.3f, 1.0f, "%.2f");
+  ImGui::Checkbox("Sort each eye", &prmVr.perEyeSort);
+  if(ImGui::IsItemHovered())
+    ImGui::SetTooltip("Off: one GPU radix sort from the midpoint (usual choice at 72-90 Hz).\nOn: a sort per eye. More correct at the edges, about twice the sort cost.");
+  ImGui::Checkbox("Reuse sort when still", &prmVr.reuseSort);
+  if(ImGui::IsItemHovered())
+    ImGui::SetTooltip("Keeps the last midpoint sort while the head moves less than about 5 mm and 0.35 degrees.\nThe cull frustum is widened so a small motion does not pop edge splats.");
+  ImGui::TextWrapped("Foveation: XR_FB_foveation is a Quest-native extension and is not available on PC OpenXR (Link, SteamVR, Virtual Desktop). Use resolution scale. Fragment shading rate is not wired; for this renderer the sort usually costs more than the fragment shader.");
+  ImGui::SliderFloat("Move speed", &prmVr.moveSpeed, 0.05f, 20.0f, "%.2f m/s");
+  ImGui::SliderFloat("Snap turn", &prmVr.snapTurnDegrees, 0.0f, 90.0f, "%.0f deg");
+  ImGui::SliderFloat("Near", &prmVr.nearPlane, 0.01f, 1.0f, "%.3f");
+  ImGui::SliderFloat("Far", &prmVr.farPlane, 10.0f, 20000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+
+  ImGui::Separator();
+  ImGui::TextUnformatted("Left stick: move with the head. Hold left grip and push the stick to change scale.");
+  ImGui::TextUnformatted("Right stick: snap turn around the head. Right trigger: up to 2x move speed. A or simple-controller select: reset the rig.");
+  ImGui::End();
+
+  if(openXr->sessionRunning())
+  {
+    ImGui::SetNextWindowPos(ImVec2(12.0f, 28.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.45f);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings
+                             | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
+    if(ImGui::Begin("VR overlay", nullptr, flags))
+    {
+      ImGui::Text("VR  %.2f ms cpu   period %.2f ms", openXr->cpuFrameMs(), openXr->displayPeriodMs());
+      ImGui::Text("%u splats   scale %.2f", splats, prmVr.resolutionScale);
+    }
+    ImGui::End();
+  }
+}
+#endif
 
 }  // namespace vk_gaussian_splatting
